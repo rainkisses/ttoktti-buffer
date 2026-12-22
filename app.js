@@ -691,12 +691,12 @@
     wrap.innerHTML =
       '<span class="avatar avatar-lg" aria-hidden="true">' +
       '<svg viewBox="0 0 512 512" aria-hidden="true">' +
-      '<path d="M152 150 H360 V262 H152 V374 H360" fill="none" stroke="#2b7a30" stroke-width="78" stroke-linecap="round" stroke-linejoin="round"/>' +
-      '<path d="M152 150 H360 V262 H152 V374 H360" fill="none" stroke="url(#tk-body)" stroke-width="62" stroke-linecap="round" stroke-linejoin="round"/>' +
-      '<ellipse cx="215" cy="206" rx="16" ry="19" fill="#143018"/><ellipse cx="297" cy="206" rx="16" ry="19" fill="#143018"/>' +
-      '<circle cx="209" cy="198" r="6" fill="#fff"/><circle cx="291" cy="198" r="6" fill="#fff"/>' +
-      '<ellipse cx="182" cy="223" rx="12" ry="7" fill="#ff9aa6" opacity=".6"/><ellipse cx="330" cy="223" rx="12" ry="7" fill="#ff9aa6" opacity=".6"/>' +
-      '<path d="M243 220 Q256 232 269 220" fill="none" stroke="#143018" stroke-width="6" stroke-linecap="round"/>' +
+      '<path d="M152 150 H360 V262 H152 V374 H360" fill="none" stroke="#2b7a30" stroke-width="70" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<path d="M152 150 H360 V262 H152 V374 H360" fill="none" stroke="url(#tk-body)" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<ellipse cx="215" cy="206" rx="14" ry="17" fill="#143018"/><ellipse cx="297" cy="206" rx="14" ry="17" fill="#143018"/>' +
+      '<circle cx="210" cy="199" r="5.2" fill="#fff"/><circle cx="292" cy="199" r="5.2" fill="#fff"/>' +
+      '<ellipse cx="184" cy="222" rx="11" ry="6.5" fill="#ff9aa6" opacity=".55"/><ellipse cx="328" cy="222" rx="11" ry="6.5" fill="#ff9aa6" opacity=".55"/>' +
+      '<path d="M243 220 Q256 231 269 220" fill="none" stroke="#143018" stroke-width="5" stroke-linecap="round"/>' +
       '</svg></span>' +
       '<p class="e-title">크레딧이 막혔을 때 생각난 말을<br>여기에 남겨 두세요.</p>' +
       '<p class="e-sub">보내는 즉시 암호화되어 저장되고, 똑띠가 새벽에 가져갑니다.</p>';
