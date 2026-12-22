@@ -1,0 +1,21 @@
+{
+  "id": "/ttoktti-buffer/",
+  "name": "똑띠",
+  "short_name": "똑띠",
+  "description": "크레딧이 막혔을 때 생각난 말을 남겨 두면 똑띠가 새벽에 자동으로 수거해 가는 개인 채팅 버퍼",
+  "lang": "ko",
+  "dir": "ltr",
+  "start_url": "/ttoktti-buffer/",
+  "scope": "/ttoktti-buffer/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait-primary",
+  "background_color": "#f2f8f0",
+  "theme_color": "#58b957",
+  "categories": ["productivity", "utilities"],
+  "icons": [
+    { "src": "/ttoktti-buffer/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/ttoktti-buffer/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/ttoktti-buffer/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

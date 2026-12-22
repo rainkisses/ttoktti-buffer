@@ -1,0 +1,4 @@
+# 워크스페이스 전용 수거 스크립트 (공개 저장소에 올리지 않음)
+collect.py
+# 비밀 설정은 저장소 바깥(../ttoktti-buffer-secret.json)에 둔다
+*secret*.json
