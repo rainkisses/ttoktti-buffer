@@ -1,22 +1,23 @@
-/* 똑띠(ttoktti-buffer) 서비스 워커 v2.0
- * - 캐시 이름: ttoktti-buffer-v2.0 (이 앱 전용)
+/* 똑띠(ttoktti-buffer) 서비스 워커 v2.1
+ * - 캐시 이름: ttoktti-buffer-v2.1 (이 앱 전용)
  * - 앱 셸은 network-first(cache: 'no-store') → 항상 최신본, 오프라인일 때만 캐시
  * - activate 때 자기 캐시 prefix(ttoktti-buffer-*)만 정리 (다른 앱 캐시는 건드리지 않음)
  */
-const VERSION = 'ttoktti-buffer-v2.0';
+const VERSION = 'ttoktti-buffer-v2.1';
 const PREFIX = 'ttoktti-buffer-';
 const BASE = '/ttoktti-buffer/';
 const ASSETS = [
   BASE,
   BASE + 'index.html',
-  BASE + 'style.css?v=2.0',
-  BASE + 'app.js?v=2.0',
-  BASE + 'manifest.webmanifest',
-  BASE + 'icons/icon-192.png',
-  BASE + 'icons/icon-512.png',
-  BASE + 'icons/icon-maskable-512.png',
-  BASE + 'icons/apple-touch-icon.png',
-  BASE + 'icons/favicon-32.png'
+  BASE + 'style.css?v=2.1',
+  BASE + 'app.js?v=2.1',
+  BASE + 'manifest.webmanifest?v=2.1',
+  BASE + 'icons/avatar.png?v=2.1',
+  BASE + 'icons/icon-192.png?v=2.1',
+  BASE + 'icons/icon-512.png?v=2.1',
+  BASE + 'icons/icon-maskable-512.png?v=2.1',
+  BASE + 'icons/apple-touch-icon.png?v=2.1',
+  BASE + 'icons/favicon-32.png?v=2.1'
 ];
 
 self.addEventListener('install', (event) => {

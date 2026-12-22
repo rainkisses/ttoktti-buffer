@@ -1,4 +1,4 @@
-/* 똑띠 버퍼 v2.0 — 크레딧이 막혔을 때 생각난 말을 남기면
+/* 똑띠 버퍼 v2.1 — 크레딧이 막혔을 때 생각난 말을 남기면
  * 클라이언트에서 AES-GCM-256으로 암호화해 Supabase(bridge_messages / bridge-files)에 자동 저장하고,
  * 똑띠가 새벽에 같은 키로 수거해 가는 개인 채팅 버퍼.
  * - 전용 키(secret, base64url 32바이트)는 최초 접속 URL의 #key= 프래그먼트로만 받아 localStorage에 저장
@@ -689,15 +689,9 @@
     const wrap = document.createElement('div');
     wrap.className = 'empty';
     wrap.innerHTML =
-      '<span class="avatar avatar-lg" aria-hidden="true">' +
-      '<svg viewBox="0 0 512 512" aria-hidden="true">' +
-      '<path d="M152 150 H360 V262 H152 V374 H360" fill="none" stroke="#2b7a30" stroke-width="70" stroke-linecap="round" stroke-linejoin="round"/>' +
-      '<path d="M152 150 H360 V262 H152 V374 H360" fill="none" stroke="url(#tk-body)" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>' +
-      '<ellipse cx="215" cy="206" rx="14" ry="17" fill="#143018"/><ellipse cx="297" cy="206" rx="14" ry="17" fill="#143018"/>' +
-      '<circle cx="210" cy="199" r="5.2" fill="#fff"/><circle cx="292" cy="199" r="5.2" fill="#fff"/>' +
-      '<ellipse cx="184" cy="222" rx="11" ry="6.5" fill="#ff9aa6" opacity=".55"/><ellipse cx="328" cy="222" rx="11" ry="6.5" fill="#ff9aa6" opacity=".55"/>' +
-      '<path d="M243 220 Q256 231 269 220" fill="none" stroke="#143018" stroke-width="5" stroke-linecap="round"/>' +
-      '</svg></span>' +
+      '<span class="avatar avatar-lg has-img" aria-hidden="true">' +
+      '<img src="/ttoktti-buffer/icons/avatar.png?v=2.1" alt="" width="104" height="104"/>' +
+      '</span>' +
       '<p class="e-title">크레딧이 막혔을 때 생각난 말을<br>여기에 남겨 두세요.</p>' +
       '<p class="e-sub">보내는 즉시 암호화되어 저장되고, 똑띠가 새벽에 가져갑니다.</p>';
     return wrap;
