@@ -398,7 +398,18 @@
         createdAt: (saved && saved.created_at) || new Date().toISOString(),
         status: 'saved'
       });
-      if (m.kind !== 'text') idbDel(m.localId);
+      if (m.kind !== 'text') {
+        // 로컬 미리보기 URL을 서버 경로 키로 옮겨 다시 받지 않게 함
+        if (m.kind === 'image' && filePath) {
+          const localUrl = S.blobUrls.get('local:' + m.localId);
+          if (localUrl) {
+            S.blobUrls.delete('local:' + m.localId);
+            if (!S.blobUrls.has('path:' + filePath)) S.blobUrls.set('path:' + filePath, localUrl);
+            else { try { URL.revokeObjectURL(localUrl); } catch (e) {} }
+          }
+        }
+        idbDel(m.localId);
+      }
       persist();
       render();
       updateConn();
