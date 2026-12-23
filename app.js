@@ -1,8 +1,9 @@
-/* 똑띠 버퍼 v2.1 — 크레딧이 막혔을 때 생각난 말을 남기면
+/* 똑띠 버퍼 v2.2 — 크레딧이 막혔을 때 생각난 말을 남기면
  * 클라이언트에서 AES-GCM-256으로 암호화해 Supabase(bridge_messages / bridge-files)에 자동 저장하고,
  * 똑띠가 새벽에 같은 키로 수거해 가는 개인 채팅 버퍼.
  * - 전용 키(secret, base64url 32바이트)는 최초 접속 URL의 #key= 프래그먼트로만 받아 localStorage에 저장
  * - 이 파일에는 secret을 절대 넣지 않는다.
+ * - v2.2: 실패 원인 코드 표시, 25초 타임아웃, 메모리 블롭 보존, 일시 오류 자동 재시도(3초→10초→30초), MISSING_BLOB 사진 다시 선택
  */
 (function () {
   'use strict';
@@ -17,6 +18,9 @@
     limit: 500,                    // 한 번에 불러오는 말풍선 수
     pollMs: 20000,                 // 새 수거 배지(ack) 확인 주기
     retryMs: 12000,                // 오프라인 대기 재전송 주기
+    fetchTimeoutMs: 25000,         // Supabase 요청 타임아웃(무한 '전송 중…' 방지)
+    retryDelays: [3000, 10000, 30000], // 일시 오류 자동 재시도 백오프(3초 → 10초 → 30초)
+    maxAutoRetry: 3,               // 자동 재시도 최대 횟수
     keyLS: 'ttoktti_buffer_key_v2',
     dataLS: 'ttoktti_buffer_v2',
     themeLS: 'ttoktti_buffer_theme_v2',
@@ -55,7 +59,8 @@
     imgBusy: false,
     toastTimer: null,
     pollTimer: null,
-    retryTimer: null
+    retryTimer: null,
+    retryTimers: new Map()     // localId → 자동 재시도 타이머 id
   };
 
   /* ================= 유틸 ================= */
@@ -160,6 +165,82 @@
     return true;
   }
 
+  /* ================= 오류 코드 · 타임아웃 ================= */
+  function mkErr(code, detail) {
+    const e = new Error(detail ? code + ': ' + detail : code);
+    e.tbCode = code;
+    e.tbDetail = detail || '';
+    return e;
+  }
+  // 서버 응답에서는 짧은 설명 한 줄만 남긴다. 토큰·키·긴 난수처럼 민감할 수 있는 값과 평문은 싣지 않는다.
+  function sanitizeDetail(raw) {
+    let s = String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
+    if (!s) return '';
+    try {
+      const j = JSON.parse(s);
+      if (j && typeof j === 'object') {
+        const pick = j.message || j.error_description || j.error || j.msg || j.hint || '';
+        if (pick) s = String(pick);
+      }
+    } catch (e) { /* JSON이 아니면 원문 그대로 다듬어 쓴다 */ }
+    s = s.replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, 'Bearer ***')
+      .replace(/eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*/g, '***')
+      .replace(/sb_[A-Za-z0-9_\-]+/g, '***')
+      .replace(/[A-Za-z0-9_\-]{32,}/g, '***')
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (s.length > 80) s = s.slice(0, 79).trim() + '…';
+    return s;
+  }
+  async function responseDetail(res) {
+    try { return sanitizeDetail(await res.text()); } catch (e) { return ''; }
+  }
+  // 모든 Supabase 요청에 타임아웃을 건다 (기본 25초).
+  async function fetchT(url, opts, ms) {
+    const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    const o = {};
+    if (opts) for (const k in opts) o[k] = opts[k];
+    if (ctrl) o.signal = ctrl.signal;
+    let timedOut = false;
+    let timer = null;
+    if (ctrl) timer = setTimeout(function () { timedOut = true; try { ctrl.abort(); } catch (e) {} }, ms || CFG.fetchTimeoutMs);
+    try {
+      return await fetch(url, o);
+    } catch (e) {
+      if (timedOut || (e && e.name === 'AbortError')) throw mkErr('TIMEOUT');
+      throw e;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  function errCodeOf(e) {
+    if (e && e.tbCode) return e.tbCode;
+    const msg = String((e && e.message) || e || '');
+    const m = /^([A-Z][A-Z0-9_]+)(?::|$)/.exec(msg);
+    if (m) return m[1];
+    if (/Failed to fetch|NetworkError|Load failed|fetch|network/i.test(msg)) return 'NETWORK';
+    return 'ERR';
+  }
+  function errDetailOf(e) {
+    if (e && e.tbDetail) return e.tbDetail;
+    if (e && !e.tbCode) {
+      const msg = String(e.message || '');
+      if (/Failed to fetch|NetworkError|Load failed|fetch|network/i.test(msg)) return '';
+      return sanitizeDetail(msg);
+    }
+    return '';
+  }
+  // 일시 오류(자동 재시도 대상)와 영구 오류(즉시 중단) 구분
+  function isTransientCode(code) {
+    if (!code) return false;
+    if (code === 'TIMEOUT' || code === 'NETWORK' || code === 'ERR') return true;
+    const m = /^(?:STORAGE|DB)_(\d{3})$/.exec(code);
+    if (!m) return false;
+    const st = Number(m[1]);
+    return st === 408 || st === 425 || st === 429 || (st >= 500 && st <= 599);
+  }
+
   /* ================= Supabase ================= */
   function apiHeaders(extra) {
     const h = { apikey: CFG.anonKey, Authorization: 'Bearer ' + CFG.anonKey };
@@ -167,34 +248,34 @@
     return h;
   }
   async function insertRow(rowObj) {
-    const res = await fetch(CFG.url + '/rest/v1/' + CFG.table, {
+    const res = await fetchT(CFG.url + '/rest/v1/' + CFG.table, {
       method: 'POST',
       headers: apiHeaders({ 'Content-Type': 'application/json', Prefer: 'return=representation' }),
       body: JSON.stringify(rowObj)
     });
-    if (!res.ok) throw new Error('DB_' + res.status);
+    if (!res.ok) throw mkErr('DB_' + res.status, await responseDetail(res));
     const out = await res.json();
     return out && out[0];
   }
   async function deleteRow(id) {
-    const res = await fetch(CFG.url + '/rest/v1/' + CFG.table + '?id=eq.' + encodeURIComponent(id), {
+    const res = await fetchT(CFG.url + '/rest/v1/' + CFG.table + '?id=eq.' + encodeURIComponent(id), {
       method: 'DELETE', headers: apiHeaders()
     });
-    if (!res.ok) throw new Error('DB_' + res.status);
+    if (!res.ok) throw mkErr('DB_' + res.status, await responseDetail(res));
     return true;
   }
   async function storagePut(path, blob) {
-    return fetch(CFG.url + '/storage/v1/object/' + CFG.bucket + '/' + path, {
+    return fetchT(CFG.url + '/storage/v1/object/' + CFG.bucket + '/' + path, {
       method: 'POST',
       headers: apiHeaders({ 'Content-Type': 'application/octet-stream', 'x-upsert': 'true', 'cache-control': '3600' }),
       body: blob
     });
   }
   async function storageGet(path) {
-    return fetch(CFG.url + '/storage/v1/object/' + CFG.bucket + '/' + path, { headers: apiHeaders(), cache: 'no-store' });
+    return fetchT(CFG.url + '/storage/v1/object/' + CFG.bucket + '/' + path, { headers: apiHeaders(), cache: 'no-store' });
   }
   async function storageDel(path) {
-    return fetch(CFG.url + '/storage/v1/object/' + CFG.bucket + '/' + path, { method: 'DELETE', headers: apiHeaders() });
+    return fetchT(CFG.url + '/storage/v1/object/' + CFG.bucket + '/' + path, { method: 'DELETE', headers: apiHeaders() });
   }
 
   /* ================= IndexedDB (오프라인 첨부 대기) ================= */
@@ -208,6 +289,10 @@
     });
   }
   async function idbPut(key, blob) {
+    // IndexedDB와 별개로 메모리(memBlobs)에도 항상 보관한다.
+    // 안드로이드가 IndexedDB의 임시 블롭을 비워 버려도 전송·재시도가 이어지도록.
+    // 정리는 업로드가 완전히 saved된 뒤(또는 삭제 시) idbDel에서 함께 한다.
+    S.memBlobs.set(key, blob);
     try {
       const db = await idbOpen();
       await new Promise(function (res, rej) {
@@ -216,7 +301,7 @@
         tx.oncomplete = function () { res(); };
         tx.onerror = function () { rej(tx.error); };
       });
-    } catch (e) { S.memBlobs.set(key, blob); }
+    } catch (e) { /* memBlobs에 남아 있으므로 계속 진행 */ }
   }
   async function idbGet(key) {
     if (S.memBlobs.has(key)) return S.memBlobs.get(key);
@@ -257,10 +342,15 @@
       createdAt: m.createdAt || null,
       filePath: m.filePath || null,
       fileSize: Number(m.fileSize) || 0,
-      status: m.status || (m.id ? 'saved' : 'offline')
+      status: m.status || (m.id ? 'saved' : 'offline'),
+      errCode: typeof m.errCode === 'string' ? m.errCode : '',
+      errDetail: typeof m.errDetail === 'string' ? m.errDetail : '',
+      retryCount: Number(m.retryCount) || 0,
+      nextRetryAt: Number(m.nextRetryAt) || 0
     };
+    if (['saved', 'sending', 'offline', 'retrying', 'failed'].indexOf(o.status) < 0) o.status = o.id ? 'saved' : 'offline';
     if (!o.id && o.status === 'sending') o.status = 'offline';   // 새로고침으로 끊긴 전송은 다시 대기
-    if (o.id) o.status = 'saved';
+    if (o.id) { o.status = 'saved'; o.errCode = ''; o.errDetail = ''; o.retryCount = 0; o.nextRetryAt = 0; }
     return o;
   }
   function loadLocalData() {
@@ -306,8 +396,8 @@
       const url = CFG.url + '/rest/v1/' + CFG.table +
         '?select=id,kind,payload,file_path,file_size,created_at&room_hash=eq.' + encodeURIComponent(S.roomHash) +
         '&order=created_at.asc&limit=' + CFG.limit;
-      const res = await fetch(url, { headers: apiHeaders(), cache: 'no-store' });
-      if (!res.ok) throw new Error('HTTP_' + res.status);
+      const res = await fetchT(url, { headers: apiHeaders(), cache: 'no-store' });
+      if (!res.ok) throw mkErr('DB_' + res.status, await responseDetail(res));
       const rows = await res.json();
       const serverMsgs = [];
       const seen = new Set();
@@ -339,7 +429,7 @@
       }
       // 아직 서버에 올라가지 못한 로컬 대기 말풍선은 그대로 유지
       const pending = S.messages.filter(function (m) { return !m.id && !seen.has(m.localId); });
-      for (const m of pending) { if (m.status === 'sending') m.status = 'offline'; }
+      for (const m of pending) { if (m.status === 'sending' && !S.busy.has(m.localId)) m.status = 'offline'; }
       S.messages = serverMsgs.concat(pending);
       S.messages.sort(function (a, b) { return msgTime(a) - msgTime(b); });
       S.acks = acks;
@@ -355,48 +445,102 @@
       updateConn();
       return true;
     } catch (e) {
-      const msg = String((e && e.message) || '');
-      if (/^HTTP_/.test(msg)) S.dbError = true; else S.online = false;
+      const code = errCodeOf(e);
+      if (/^DB_/.test(code)) S.dbError = true; else S.online = false;
       updateConn();
       return false;
     }
   }
 
   /* ================= 보내기 ================= */
-  async function flushMessage(m) {
-    if (!m || m.id || !S.cryptoKey) return;
-    if (S.busy.has(m.localId)) return;
-    if (!navigator.onLine) { updateMsg(m.localId, { status: 'offline' }); render(); return; }
+  function clearRetryTimer(localId) {
+    const t = S.retryTimers.get(localId);
+    if (t) { clearTimeout(t); S.retryTimers.delete(localId); }
+  }
+  function setRetryTimer(localId, delay) {
+    clearRetryTimer(localId);
+    const id = setTimeout(function () {
+      S.retryTimers.delete(localId);
+      const m = S.messages.find(function (x) { return x.localId === localId; });
+      if (!m || m.id) return;
+      flushMessage(m);
+    }, Math.max(0, delay || 0));
+    S.retryTimers.set(localId, id);
+  }
+  // 일시 오류: 3초 → 10초 → 30초 백오프로 최대 3회 자동 재시도, 그 뒤에는 사용자가 ‘다시 시도’할 때까지 멈춘다.
+  function scheduleAutoRetry(m, code, detail) {
+    clearRetryTimer(m.localId);
+    const used = Number(m.retryCount) || 0;
+    if (used >= CFG.maxAutoRetry) {
+      updateMsg(m.localId, { status: 'failed', errCode: code, errDetail: detail || '', nextRetryAt: 0 });
+      return 'exhausted';
+    }
+    const attempt = used + 1;
+    const delay = CFG.retryDelays[used] || CFG.retryDelays[CFG.retryDelays.length - 1];
+    updateMsg(m.localId, {
+      status: 'retrying', errCode: code, errDetail: detail || '',
+      retryCount: attempt, nextRetryAt: Date.now() + delay
+    });
+    setRetryTimer(m.localId, delay);
+    return 'scheduled';
+  }
+  // 새로고침·백그라운드 복귀 뒤 남아 있는 자동 재시도 타이머를 되살린다.
+  function restoreRetryTimers() {
+    const now = Date.now();
+    for (const m of S.messages) {
+      if (m.id || m.status !== 'retrying' || S.retryTimers.has(m.localId)) continue;
+      if (m.nextRetryAt && m.nextRetryAt > now) setRetryTimer(m.localId, m.nextRetryAt - now);
+      else setRetryTimer(m.localId, 0);
+    }
+  }
+
+  async function flushMessage(m, opts) {
+    if (!m || m.id || !S.cryptoKey) return false;
+    if (S.busy.has(m.localId)) return false;
+    if (!navigator.onLine) { updateMsg(m.localId, { status: 'offline' }); render(); return false; }
+    const manual = !!(opts && opts.manual);
+    clearRetryTimer(m.localId);
+    if (manual) {
+      // 사용자가 직접 다시 시도하면 자동 재시도 횟수를 새로 센다.
+      updateMsg(m.localId, { errCode: '', errDetail: '', retryCount: 0, nextRetryAt: 0 });
+    }
     S.busy.add(m.localId);
     updateMsg(m.localId, { status: 'sending' });
     render();
     try {
-      let filePath = m.filePath || null;
+      let filePath = m.filePath || null;   // Storage 업로드가 이미 끝난 첨부는 그 경로를 그대로 쓴다(재업로드 생략)
       let fileSize = m.fileSize || 0;
       if (m.kind === 'image' || m.kind === 'file') {
         if (!filePath) {
           const blob = await idbGet(m.localId);
-          if (!blob) throw new Error('MISSING_BLOB');
-          const buf = new Uint8Array(await blob.arrayBuffer());
-          const encBytes = await encryptBytes(buf, S.cryptoKey);
+          if (!blob) throw mkErr('MISSING_BLOB');
+          let buf;
+          try { buf = new Uint8Array(await blob.arrayBuffer()); }
+          catch (e) { throw mkErr('BLOB_READ'); }
+          let encBytes;
+          try { encBytes = await encryptBytes(buf, S.cryptoKey); }
+          catch (e) { throw mkErr('CRYPTO'); }
           filePath = S.roomHash + '/' + m.localId + '.enc';
           const up = await storagePut(filePath, new Blob([encBytes], { type: 'application/octet-stream' }));
-          if (!up.ok) throw new Error('STORAGE_' + up.status);
+          if (!up.ok) throw mkErr('STORAGE_' + up.status, await responseDetail(up));
           fileSize = encBytes.length;
           updateMsg(m.localId, { filePath: filePath, fileSize: fileSize });
         }
       }
       const pobj = { v: 2, cid: m.localId, type: m.kind, text: m.text || '', ts: m.ts };
       if (m.kind !== 'text') { pobj.name = m.name; pobj.mime = m.mime; pobj.size = m.size; }
-      const payload = await encryptJson(pobj, S.cryptoKey);
+      let payload;
+      try { payload = await encryptJson(pobj, S.cryptoKey); }
+      catch (e) { throw mkErr('CRYPTO'); }
       const row = { room_hash: S.roomHash, kind: m.kind, payload: payload, file_size: fileSize || 0 };
       if (filePath) row.file_path = filePath;
       const saved = await insertRow(row);
       S.busy.delete(m.localId);
+      clearRetryTimer(m.localId);
       updateMsg(m.localId, {
         id: saved && saved.id ? saved.id : null,
         createdAt: (saved && saved.created_at) || new Date().toISOString(),
-        status: 'saved'
+        status: 'saved', errCode: '', errDetail: '', retryCount: 0, nextRetryAt: 0
       });
       if (m.kind !== 'text') {
         // 로컬 미리보기 URL을 서버 경로 키로 옮겨 다시 받지 않게 함
@@ -408,33 +552,80 @@
             else { try { URL.revokeObjectURL(localUrl); } catch (e) {} }
           }
         }
+        // 저장이 완전히 끝난 뒤에만 대기 블롭(IndexedDB + memBlobs)을 정리
         idbDel(m.localId);
       }
       persist();
       render();
       updateConn();
+      return true;
     } catch (e) {
       S.busy.delete(m.localId);
-      const msg = String((e && e.message) || '');
-      const offline = !navigator.onLine || /Failed to fetch|NetworkError|Load failed|fetch/i.test(msg);
-      updateMsg(m.localId, { status: offline ? 'offline' : 'failed' });
-      render();
-      updateConn();
-      if (!offline) toast('저장하지 못했어요. 말풍선의 ‘다시 시도’를 눌러 주세요.', 3200);
+      const code = errCodeOf(e);
+      const detail = errDetailOf(e);
+      const transient = isTransientCode(code);
+      if (code === 'MISSING_BLOB') {
+        // 기기에 남은 첨부 블롭이 없어 자동으로 복구할 수 없다 → 다시 시도 대신 재선택 안내
+        clearRetryTimer(m.localId);
+        updateMsg(m.localId, { status: 'failed', errCode: code, errDetail: '', nextRetryAt: 0 });
+        render(); updateConn();
+        toast((m.kind === 'image' ? '사진을 찾을 수 없어요' : '첨부를 찾을 수 없어요') + ' · MISSING_BLOB. ‘' + (m.kind === 'image' ? '사진' : '파일') + ' 다시 선택’을 눌러 주세요.', 3600);
+        return false;
+      }
+      if (transient && !navigator.onLine) {
+        clearRetryTimer(m.localId);
+        updateMsg(m.localId, { status: 'offline', errCode: code, errDetail: detail, nextRetryAt: 0 });
+        render(); updateConn();
+        return false;
+      }
+      if (transient) {
+        const r = scheduleAutoRetry(m, code, detail);
+        render(); updateConn();
+        if (r === 'scheduled') {
+          if ((Number(m.retryCount) || 0) === 1) toast('저장 실패 · ' + code + ' — 자동으로 다시 시도합니다 (' + m.retryCount + '/' + CFG.maxAutoRetry + ')', 3400);
+        } else {
+          toast('저장하지 못했어요 · ' + code + '. 말풍선의 ‘다시 시도’를 눌러 주세요.', 3600);
+        }
+        return false;
+      }
+      // 영구 오류(400/401/403/404/409/413, CRYPTO 등): 자동 재시도하지 않고 즉시 멈춘다.
+      clearRetryTimer(m.localId);
+      updateMsg(m.localId, { status: 'failed', errCode: code, errDetail: detail, nextRetryAt: 0 });
+      render(); updateConn();
+      toast('저장하지 못했어요 · ' + code + '. 말풍선의 ‘다시 시도’를 눌러 주세요.', 3600);
+      return false;
     }
   }
 
+  // 오프라인 대기 말풍선만 주기적으로 재전송
   function retryPending() {
     if (!navigator.onLine) return;
     const list = S.messages.filter(function (m) { return !m.id && m.status === 'offline'; });
     list.forEach(function (m) { flushMessage(m); });
   }
 
+  // 다시 온라인이 되었거나 앱으로 돌아왔을 때: 오프라인 대기·자동 재시도 대기·일시 오류 말풍선을 바로 다시 보낸다.
+  function resumePending() {
+    if (!navigator.onLine) return;
+    for (const m of S.messages) {
+      if (m.id || S.busy.has(m.localId)) continue;
+      if (m.status === 'offline') {
+        flushMessage(m, { manual: true });
+      } else if (m.status === 'retrying') {
+        clearRetryTimer(m.localId);
+        flushMessage(m);
+      } else if (m.status === 'failed' && isTransientCode(m.errCode)) {
+        flushMessage(m, { manual: true });
+      }
+    }
+  }
+
   function sendTextMessage(text) {
     const m = {
       localId: uuid(), id: null, kind: 'text', text: text, name: '', mime: '', size: 0,
       ts: Date.now(), createdAt: null, filePath: null, fileSize: 0,
-      status: navigator.onLine ? 'sending' : 'offline'
+      status: navigator.onLine ? 'sending' : 'offline',
+      errCode: '', errDetail: '', retryCount: 0, nextRetryAt: 0
     };
     S.messages.push(m);
     persist();
@@ -444,26 +635,44 @@
     flushMessage(m);
   }
 
+  // MIME이 비어 오거나 생뚱한 타입이어도 확장자로 보정해 사진·파일을 가린다.
+  function guessMime(name, type) {
+    const t = String(type || '').toLowerCase();
+    if (/^(image|application|text|audio|video)\//.test(t)) return t;
+    const ext = String(name || '').split('.').pop().toLowerCase();
+    const map = {
+      jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp',
+      heic: 'image/heic', heif: 'image/heif', avif: 'image/avif', svg: 'image/svg+xml', txt: 'text/plain', pdf: 'application/pdf'
+    };
+    return map[ext] || 'application/octet-stream';
+  }
+
   async function sendFileMessage(file, text) {
+    if (!file || typeof file.size !== 'number') { toast('파일을 읽지 못했어요. 다시 선택해 주세요.', 2800); return; }
     if (file.size > CFG.maxFile) {
-      toast('“' + file.name + '”은(는) 50MB를 넘어 첨부할 수 없어요.', 3200);
+      toast('“' + (file.name || '파일') + '”은(는) 50MB를 넘어 첨부할 수 없어요.', 3200);
       return;
     }
-    const isImage = /^image\//i.test(file.type || '');
+    if (!file.size) { toast('빈 파일은 첨부할 수 없어요.', 2800); return; }
+    const mime = guessMime(file.name, file.type);
+    const isImage = /^image\//i.test(mime);
     const m = {
       localId: uuid(), id: null, kind: isImage ? 'image' : 'file', text: text || '',
       name: file.name || (isImage ? '사진' : '파일'),
-      mime: file.type || 'application/octet-stream',
+      mime: mime,
       size: file.size || 0,
       ts: Date.now(), createdAt: null, filePath: null, fileSize: 0,
-      status: navigator.onLine ? 'sending' : 'offline'
+      status: navigator.onLine ? 'sending' : 'offline',
+      errCode: '', errDetail: '', retryCount: 0, nextRetryAt: 0
     };
     try {
-      await idbPut(m.localId, file);
+      await idbPut(m.localId, file);   // IndexedDB와 memBlobs에 함께 보관
     } catch (e) { toast('첨부를 준비하지 못했어요.', 2800); return; }
     if (isImage) {
-      const url = URL.createObjectURL(file);
-      S.blobUrls.set('local:' + m.localId, url);
+      try {
+        const url = URL.createObjectURL(file);
+        S.blobUrls.set('local:' + m.localId, url);
+      } catch (e) { /* 미리보기를 못 만들어도 전송은 진행 */ }
     }
     S.messages.push(m);
     persist();
@@ -471,6 +680,50 @@
     scrollToBottom();
     updateConn();
     flushMessage(m);
+  }
+
+  // MISSING_BLOB: 기기에서 되살릴 수 없으니 같은 말풍선에 로컬 파일을 다시 골라 붙여 재전송한다.
+  function repickBlobFor(m) {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.style.display = 'none';
+    if (m.kind === 'image') inp.accept = 'image/*';
+    inp.addEventListener('change', function () {
+      const f = inp.files && inp.files[0];
+      inp.remove();
+      if (f) replaceBlobFor(m, f);
+    });
+    inp.addEventListener('cancel', function () { inp.remove(); });
+    document.body.appendChild(inp);
+    inp.click();
+  }
+  async function replaceBlobFor(m, file) {
+    if (!file || typeof file.size !== 'number') { toast('파일을 읽지 못했어요. 다시 선택해 주세요.', 2800); return; }
+    if (file.size > CFG.maxFile) { toast('“' + (file.name || '파일') + '”은(는) 50MB를 넘어 첨부할 수 없어요.', 3200); return; }
+    if (!file.size) { toast('빈 파일은 첨부할 수 없어요.', 2800); return; }
+    const mime = guessMime(file.name, file.type);
+    const isImage = m.kind === 'image';
+    if (isImage && !/^image\//i.test(mime)) { toast('사진 파일을 선택해 주세요.', 2800); return; }
+    const oldKey = 'local:' + m.localId;
+    const oldUrl = S.blobUrls.get(oldKey);
+    if (oldUrl) { try { URL.revokeObjectURL(oldUrl); } catch (e) {} S.blobUrls.delete(oldKey); }
+    try {
+      await idbPut(m.localId, file);
+    } catch (e) { toast('첨부를 준비하지 못했어요.', 2800); return; }
+    if (isImage) {
+      try { S.blobUrls.set(oldKey, URL.createObjectURL(file)); } catch (e) {}
+    }
+    updateMsg(m.localId, {
+      name: file.name || (isImage ? '사진' : '파일'),
+      mime: mime,
+      size: file.size,
+      filePath: null, fileSize: 0,
+      errCode: '', errDetail: '', retryCount: 0, nextRetryAt: 0,
+      status: navigator.onLine ? 'sending' : 'offline'
+    });
+    render();
+    scrollToBottom();
+    flushMessage(m, { manual: true });
   }
 
   function send() {
@@ -484,7 +737,7 @@
     if (files.length) {
       S.pendingFiles = [];
       renderAttachStrip();
-      files.forEach(function (pf, i) { sendFileMessage(pf.file, i === 0 ? text : ''); });
+      files.forEach(function (pf, i) { sendFileMessage(pf.file, i === 0 ? text : ''); if (pf.url) { try { URL.revokeObjectURL(pf.url); } catch (e) {} } });
     } else {
       sendTextMessage(text);
     }
@@ -500,6 +753,7 @@
     $('confirmModal').hidden = false;
   }
   async function deleteMessage(m) {
+    clearRetryTimer(m.localId);
     if (m.id) {
       if (!navigator.onLine) { toast('오프라인에서는 삭제할 수 없어요. 연결되면 다시 시도해 주세요.', 3000); return false; }
       try {
@@ -591,8 +845,11 @@
   function queueImage(m, imgEl, phEl) {
     const key = blobKeyOf(m);
     const cached = S.blobUrls.get(key);
-    if (cached) { imgEl.src = cached; imgEl.hidden = false; if (phEl) phEl.remove(); return; }
-    if (!m.filePath) { if (phEl) phEl.textContent = '사진을 불러올 수 없어요'; return; }
+    if (cached) { imgEl.src = cached; imgEl.hidden = false; if (phEl) phEl.hidden = true; return; }
+    if (!m.filePath) {
+      if (phEl) phEl.textContent = (m.errCode === 'MISSING_BLOB') ? '사진을 다시 선택해 주세요' : '사진을 불러올 수 없어요';
+      return;
+    }
     S.imgQueue.push({ m: m, key: key, imgEl: imgEl, phEl: phEl });
     runImageQueue();
   }
@@ -611,7 +868,7 @@
           S.blobUrls.set(job.key, url);
         }
         if (job.imgEl.isConnected) { job.imgEl.src = url; job.imgEl.hidden = false; }
-        if (job.phEl && job.phEl.isConnected) job.phEl.remove();
+        if (job.phEl && job.phEl.isConnected) job.phEl.hidden = true;
       } catch (e) {
         if (job.phEl && job.phEl.isConnected) job.phEl.textContent = '사진을 불러올 수 없어요';
       }
@@ -679,9 +936,20 @@
       if (isCollected(m, ack)) return { text: '✓ 수거됨', cls: 'ok' };
       return { text: '저장됨 · 자동 수거 대기', cls: 'wait' };
     }
-    if (m.status === 'sending') return { text: '전송 중…', cls: 'sending' };
+    if (m.status === 'sending') {
+      if (m.retryCount > 0) return { text: '재시도 중 (' + m.retryCount + '/' + CFG.maxAutoRetry + ')…', cls: 'sending' };
+      return { text: '전송 중…', cls: 'sending' };
+    }
+    if (m.status === 'retrying') {
+      return { text: '재시도 대기 중 (' + m.retryCount + '/' + CFG.maxAutoRetry + ')…' + (m.errCode ? ' · ' + m.errCode : ''), cls: 'retry' };
+    }
     if (m.status === 'offline') return { text: '오프라인 대기', cls: 'offline' };
-    if (m.status === 'failed') return { text: '저장 실패', cls: 'fail' };
+    if (m.status === 'failed') {
+      if (m.errCode === 'MISSING_BLOB' && (m.kind === 'image' || m.kind === 'file')) {
+        return { text: (m.kind === 'image' ? '사진' : '파일') + ' 복구 불가 · MISSING_BLOB', cls: 'fail' };
+      }
+      return { text: '저장 실패' + (m.errCode ? ' · ' + m.errCode : ''), cls: 'fail' };
+    }
     return { text: '', cls: '' };
   }
 
@@ -690,7 +958,7 @@
     wrap.className = 'empty';
     wrap.innerHTML =
       '<span class="avatar avatar-lg has-img" aria-hidden="true">' +
-      '<img src="/ttoktti-buffer/icons/avatar.png?v=2.1" alt="" width="104" height="104"/>' +
+      '<img src="/ttoktti-buffer/icons/avatar.png?v=2.2" alt="" width="104" height="104"/>' +
       '</span>' +
       '<p class="e-title">크레딧이 막혔을 때 생각난 말을<br>여기에 남겨 두세요.</p>' +
       '<p class="e-sub">보내는 즉시 암호화되어 저장되고, 똑띠가 새벽에 가져갑니다.</p>';
@@ -718,6 +986,12 @@
       const ph = document.createElement('div');
       ph.className = 'img-ph';
       ph.textContent = '사진 불러오는 중…';
+      img.addEventListener('error', function () {
+        img.hidden = true;
+        ph.hidden = false;
+        ph.textContent = '사진을 표시할 수 없어요';
+        if (!ph.isConnected) btn.appendChild(ph);
+      });
       btn.appendChild(img); btn.appendChild(ph);
       bubble.appendChild(btn);
       queueImage(m, img, ph);
@@ -758,8 +1032,16 @@
       meta.appendChild(s);
     }
     if (!m.id && m.status === 'failed') {
+      const missing = m.errCode === 'MISSING_BLOB' && (m.kind === 'image' || m.kind === 'file');
       const rt = document.createElement('button');
-      rt.type = 'button'; rt.className = 'act retry'; rt.dataset.act = 'retry'; rt.textContent = '다시 시도';
+      rt.type = 'button'; rt.className = 'act retry';
+      if (missing) {
+        rt.dataset.act = 'repick';
+        rt.textContent = m.kind === 'image' ? '사진 다시 선택' : '파일 다시 선택';
+      } else {
+        rt.dataset.act = 'retry';
+        rt.textContent = '다시 시도';
+      }
       meta.appendChild(rt);
     }
     const cp = document.createElement('button');
@@ -773,6 +1055,12 @@
     meta.appendChild(del);
 
     el.appendChild(meta);
+    if (!m.id && m.errDetail && (m.status === 'failed' || m.status === 'retrying')) {
+      const ed = document.createElement('div');
+      ed.className = 'err-detail';
+      ed.textContent = m.errDetail;
+      el.appendChild(ed);
+    }
     return el;
   }
 
@@ -848,9 +1136,13 @@
   function addFiles(fileList) {
     const files = Array.from(fileList || []);
     for (const f of files) {
-      if (f.size > CFG.maxFile) { toast('“' + f.name + '”은(는) 50MB를 넘어 첨부할 수 없어요.', 3000); continue; }
-      const isImage = /^image\//i.test(f.type || '');
-      S.pendingFiles.push({ tmpId: uuid(), file: f, url: isImage ? URL.createObjectURL(f) : null });
+      if (!f || typeof f.size !== 'number') { toast('파일을 읽지 못했어요. 다시 선택해 주세요.', 2800); continue; }
+      if (f.size > CFG.maxFile) { toast('“' + (f.name || '파일') + '”은(는) 50MB를 넘어 첨부할 수 없어요.', 3000); continue; }
+      if (!f.size) { toast('“' + (f.name || '파일') + '”은(는) 빈 파일이라 첨부할 수 없어요.', 2800); continue; }
+      const isImage = /^image\//i.test(guessMime(f.name, f.type));
+      let url = null;
+      if (isImage) { try { url = URL.createObjectURL(f); } catch (e) { url = null; } }
+      S.pendingFiles.push({ tmpId: uuid(), file: f, url: url });
     }
     renderAttachStrip();
     updateSendBtn();
@@ -866,6 +1158,7 @@
       if (pf.url) {
         const img = document.createElement('img');
         img.className = 'att-thumb'; img.src = pf.url; img.alt = '';
+        img.addEventListener('error', function () { img.style.visibility = 'hidden'; });
         box.appendChild(img);
       } else {
         const ico = document.createElement('span');
@@ -1006,7 +1299,8 @@
     updateConn();
     scrollToBottom();
     if (S.installMode && !S.installDismissed) showInstallBanner(S.installMode);
-    pull().then(function () { scrollToBottom(); });
+    restoreRetryTimers();
+    pull().then(function () { restoreRetryTimers(); scrollToBottom(); });
     startTimers();
   }
 
@@ -1054,7 +1348,8 @@
       const act = btn.dataset.act;
       if (act === 'copy') copyOne(m);
       else if (act === 'delete') askDelete(m);
-      else if (act === 'retry') flushMessage(m);
+      else if (act === 'retry') flushMessage(m, { manual: true });
+      else if (act === 'repick') repickBlobFor(m);
       else if (act === 'open') openLightboxFor(m);
       else if (act === 'download') downloadMsg(m, btn);
     });
@@ -1121,14 +1416,14 @@
     window.addEventListener('online', function () {
       S.online = true;
       updateConn();
-      pull().then(retryPending);
+      pull().then(function () { resumePending(); });
     });
     window.addEventListener('offline', function () {
       S.online = false;
       updateConn();
     });
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden && S.loaded) pull().then(retryPending);
+      if (!document.hidden && S.loaded) pull().then(function () { resumePending(); });
     });
     window.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;

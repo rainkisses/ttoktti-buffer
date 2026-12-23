@@ -1,4 +1,4 @@
-/* 똑띠 버퍼 v2.1 — 진짜 똑띠 아바타 테마 */
+/* 똑띠 버퍼 v2.2 — 진짜 똑띠 아바타 테마 */
 :root {
   --bg: #f1f7ee;
   --bg-2: #e0f1da;
@@ -376,7 +376,18 @@ svg { display: block; }
 .st.wait { color: var(--meta); font-weight: 500; }
 .st.offline { color: var(--wait); }
 .st.fail { color: var(--danger); }
+.st.retry { color: var(--wait); }
 .st.sending { color: var(--meta); font-weight: 500; }
+.err-detail {
+  max-width: min(86%, 560px);
+  padding: 0 4px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+  text-align: right;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
 .act {
   border: 0;
   background: transparent;
